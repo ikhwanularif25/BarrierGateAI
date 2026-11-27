@@ -19,7 +19,10 @@ from config import (
     DISPLAY_HEIGHT,
     TOP_BAR_HEIGHT,
     BOTTOM_PANEL_HEIGHT,
-    MAX_DISTANCE
+    MAX_DISTANCE,
+    RTSP_CAPTURE_BACKEND,
+    RTSP_GSTREAMER_CODEC,
+    RTSP_GSTREAMER_LATENCY_MS,
 )
 
 from detector import Detector
@@ -161,9 +164,11 @@ def open_camera():
 
         camera = LatestFrameCamera(
             source=RTSP_URL,
-            backend=cv2.CAP_FFMPEG,
+            backend=RTSP_CAPTURE_BACKEND,
             reconnect=True,
-            reconnect_delay=1.0
+            reconnect_delay=1.0,
+            gstreamer_codec=RTSP_GSTREAMER_CODEC,
+            gstreamer_latency_ms=RTSP_GSTREAMER_LATENCY_MS,
         )
 
         camera.start()

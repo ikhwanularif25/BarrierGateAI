@@ -10,8 +10,10 @@ from config import (
     LOAD_ASSOCIATION_EXPAND_X, LOAD_ASSOCIATION_EXPAND_TOP,
     LOAD_ASSOCIATION_EXPAND_BOTTOM, LOAD_ASSOCIATION_MIN_OBJECT_OVERLAP,
     DISPLAY_TARGET_FPS, DETECTION_MAX_AGE_SECONDS,
+    RTSP_CAPTURE_BACKEND, RTSP_GSTREAMER_CODEC, RTSP_GSTREAMER_LATENCY_MS,
 )
 from best4_adapter import adapt_best4_detections
+from camera import open_rtsp_capture
 from ui import DualCameraUI
 
 
@@ -33,11 +35,19 @@ class StreamReader:
         while not self.stop.is_set():
             cap = None
             try:
-                cap = cv2.VideoCapture(self.settings['url'], cv2.CAP_FFMPEG, [
-                    cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 2000,
-                    cv2.CAP_PROP_READ_TIMEOUT_MSEC, 2000,
-                ])
-                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                cap = open_rtsp_capture(
+                    self.settings['url'],
+                    backend=RTSP_CAPTURE_BACKEND,
+                    codec=RTSP_GSTREAMER_CODEC,
+                    latency_ms=RTSP_GSTREAMER_LATENCY_MS,
+                )
+                if not cap.isOpened() and RTSP_CAPTURE_BACKEND == "gstreamer":
+                    print(
+                        f"CCTV {self.settings['side']}: GStreamer gagal dibuka; "
+                        "periksa OpenCV GStreamer dan plugin NVIDIA Jetson."
+                    )
+                if RTSP_CAPTURE_BACKEND == "ffmpeg":
+                    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                 while not self.stop.is_set() and cap.isOpened():
                     ok, frame = cap.read()
                     if not ok:
@@ -62,7 +72,8 @@ class StreamReader:
             frame, timestamp, sequence = self.latest
             if time.perf_counter() - timestamp > CAMERA_STALE_SECONDS:
                 return None
-            return frame.copy(), timestamp, sequence
+            # Captured arrays are replaced, not mutated; the renderer copies before drawing.
+            return frame, timestamp, sequence
 
     def close(self):
         self.stop.set()

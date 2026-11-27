@@ -34,7 +34,15 @@ VERSION = "1.1.0-best4"
 # Loaded / empty tidak lagi berasal langsung dari class model.
 # Status tersebut diturunkan oleh best4_adapter.py berdasarkan relasi spasial
 # antara kendaraan dan object, lalu dikembalikan ke format output legacy.
-MODEL_PATH = BASE_DIR / "models" / "best4.onnx"
+_model_path_value = os.getenv("BARRIER_GATE_MODEL_PATH")
+if _model_path_value is None and os.getenv("JETSON_USE_TENSORRT") == "1":
+    if (BASE_DIR / "models/best4.engine").is_file():
+        _model_path_value = "models/best4.engine"
+if _model_path_value is None:
+    _model_path_value = "models/best4.onnx"
+
+_model_path = Path(_model_path_value).expanduser()
+MODEL_PATH = _model_path if _model_path.is_absolute() else BASE_DIR / _model_path
 
 # Global YOLO threshold. Detection di bawah nilai ini tidak dikeluarkan model.
 CONFIDENCE = 0.35
@@ -78,6 +86,30 @@ MIN_CONF_LOADED = 0.60
 # "video"
 
 CAMERA_MODE = "rtsp"
+
+# RTSP backend: "ffmpeg" (default) or "gstreamer" (Jetson hardware decode).
+RTSP_CAPTURE_BACKEND = os.getenv(
+    "RTSP_CAPTURE_BACKEND",
+    "ffmpeg",
+).strip().lower()
+RTSP_GSTREAMER_CODEC = os.getenv(
+    "RTSP_GSTREAMER_CODEC",
+    "h264",
+).strip().lower()
+RTSP_GSTREAMER_LATENCY_MS = max(
+    0,
+    int(os.getenv("RTSP_GSTREAMER_LATENCY_MS", "100")),
+)
+
+if RTSP_CAPTURE_BACKEND not in {"ffmpeg", "gstreamer"}:
+    raise RuntimeError(
+        "RTSP_CAPTURE_BACKEND harus bernilai 'ffmpeg' atau 'gstreamer'."
+    )
+
+if RTSP_GSTREAMER_CODEC not in {"h264", "h265"}:
+    raise RuntimeError(
+        "RTSP_GSTREAMER_CODEC harus bernilai 'h264' atau 'h265'."
+    )
 
 
 # =========================================================

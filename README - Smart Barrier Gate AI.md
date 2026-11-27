@@ -34,6 +34,8 @@ Aplikasi juga menampilkan UI Smart Barrier Gate yang terdiri dari:
 - Validate Kanan
 ```
 
+Panduan deployment Jetson Orin Nano Super: [JETSON_ORIN_NANO_SETUP.md](./JETSON_ORIN_NANO_SETUP.md).
+
 ---
 
 ## 1. Struktur Project

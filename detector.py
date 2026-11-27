@@ -2,7 +2,7 @@ from ultralytics import YOLO
 
 
 class Detector:
-    """Thin Ultralytics wrapper for the best4 ONNX model."""
+    """Thin Ultralytics wrapper for the best4 detection model."""
 
     def __init__(
         self,
@@ -10,7 +10,7 @@ class Detector:
         confidence=0.35,
         image_size=640,
     ):
-        self.model = YOLO(str(model_path))
+        self.model = YOLO(str(model_path), task="detect")
         self.confidence = float(confidence)
         self.image_size = int(image_size)
         self.model_path = str(model_path)
@@ -18,7 +18,7 @@ class Detector:
         if self.model_path.lower().endswith(".onnx"):
             self.model.add_callback("on_predict_start", self._configure_cpu_session)
 
-        print("Model loaded successfully.")
+        print(f"Model loaded successfully: {self.model_path}")
         print("Model classes:", self.model.names)
 
     def _configure_cpu_session(self, predictor):
