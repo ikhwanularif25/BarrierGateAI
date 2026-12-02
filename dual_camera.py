@@ -5,8 +5,9 @@ import time
 import cv2
 
 from config import (
-    CAMERAS, CAMERA_STALE_SECONDS, MODEL_PATH, CONFIDENCE, IMAGE_SIZE,
+    CAMERAS, PLANTS, CAMERA_STALE_SECONDS, MODEL_PATH, CONFIDENCE, IMAGE_SIZE,
     WINDOW_NAME, FULLSCREEN, MIN_CONF_VEHICLE, MIN_CONF_OBJECT,
+    NODE_RED_PLANT2_ENABLED, NODE_RED_PLANT2_URL, NODE_RED_TIMEOUT,
     LOAD_ASSOCIATION_EXPAND_X, LOAD_ASSOCIATION_EXPAND_TOP,
     LOAD_ASSOCIATION_EXPAND_BOTTOM, LOAD_ASSOCIATION_MIN_OBJECT_OVERLAP,
     DISPLAY_TARGET_FPS, DETECTION_MAX_AGE_SECONDS,
@@ -43,7 +44,8 @@ class StreamReader:
                 )
                 if not cap.isOpened() and RTSP_CAPTURE_BACKEND == "gstreamer":
                     print(
-                        f"CCTV {self.settings['side']}: GStreamer gagal dibuka; "
+                        f"CCTV {self.settings['plant']} {self.settings['role']}: "
+                        "GStreamer gagal dibuka; "
                         "periksa OpenCV GStreamer dan plugin NVIDIA Jetson."
                     )
                 if RTSP_CAPTURE_BACKEND == "ffmpeg":
@@ -57,7 +59,10 @@ class StreamReader:
                         self.latest = (frame, time.perf_counter(), self.sequence)
                         self.connected = True
             except cv2.error:
-                print(f"CCTV {self.settings['side']}: koneksi gagal, mencoba ulang")
+                print(
+                    f"CCTV {self.settings['plant']} {self.settings['role']}: "
+                    "koneksi gagal, mencoba ulang"
+                )
             finally:
                 with self.lock:
                     self.connected = False
@@ -167,7 +172,11 @@ class InferenceWorker:
                         self.results[index] = None
                     now = time.perf_counter()
                     if now - last_errors[index] >= 1:
-                        print(f"CCTV {CAMERAS[index]['side']}: inferensi gagal ({type(exc).__name__})")
+                        camera = CAMERAS[index]
+                        print(
+                            f"CCTV {camera['plant']} {camera['role']}: "
+                            f"inferensi gagal ({type(exc).__name__})"
+                        )
                         last_errors[index] = now
             if not processed:
                 self.stop.wait(.005)
@@ -182,8 +191,10 @@ def build_views(readers, results, now):
     """Display current video and bound overlays to a recent successful AI result."""
     views = []
     for index, reader in enumerate(readers):
-        view = dict(ip=CAMERAS[index]['ip'], online=False, frame=None,
-                    detections=[], decisions=[], inference_ready=False, ai_fps=0.0)
+        camera = CAMERAS[index]
+        view = dict(ip=camera['ip'], plant=camera['plant'], role=camera['role'],
+                    side=camera['side'], online=False, frame=None, detections=[],
+                    decisions=[], inference_ready=False, ai_fps=0.0)
         sample = reader.read()
         if sample is not None:
             frame, timestamp, sequence = sample
@@ -198,12 +209,14 @@ def build_views(readers, results, now):
     return views
 
 
-class RightCameraEvents:
-    """Retain existing OUT-zone integration for the original right camera."""
-    def __init__(self, detector, ui):
+class PlantGateEvents:
+    """Share the Node-RED sender and event logger for one plant."""
+    def __init__(self, detector, ui, plant="plant1"):
         import functional_test as ft
         self.ft, self.ui = ft, ui
-        self.camera_name = f"CAM{ft.CAMERA_NUMBER:03d}"
+        self.plant = plant
+        camera_suffix = "_P2" if plant == "plant2" else ""
+        self.camera_name = f"CAM{ft.CAMERA_NUMBER:03d}{camera_suffix}"
         names = detector.model.names
         if isinstance(names, dict):
             names = names.values()
@@ -214,8 +227,10 @@ class RightCameraEvents:
             webhook_url=ft.FUNCTION_TEST_WEBHOOK_URL,
             cooldown_seconds=ft.FUNCTION_TEST_COOLDOWN, camera_name=self.camera_name,
         )
-        if ft.NODE_RED_ENABLED:
-            self.sender = ft.NodeRedSender(url=ft.NODE_RED_URL, timeout=ft.NODE_RED_TIMEOUT)
+        sender_enabled = ft.NODE_RED_ENABLED if plant == "plant1" else NODE_RED_PLANT2_ENABLED
+        sender_url = ft.NODE_RED_URL if plant == "plant1" else NODE_RED_PLANT2_URL
+        if sender_enabled:
+            self.sender = ft.NodeRedSender(url=sender_url, timeout=NODE_RED_TIMEOUT)
         self.last_sent = None
 
     def process(self, view, display):
@@ -245,25 +260,39 @@ class RightCameraEvents:
         self.logger.close()
 
 
-class SharedGateEvents(RightCameraEvents):
-    """One gate: accept either camera, but publish one combined presence state."""
-    def __init__(self, detector, ui):
-        super().__init__(detector, ui)
-        self.last_logged_sequences = [None, None]
+class SharedGateEvents(PlantGateEvents):
+    """Combine the two cameras of one plant without mixing other plants."""
+    def __init__(self, detector, ui, plant):
+        super().__init__(detector, ui, plant)
+        self.camera_indices = [i for i, camera in enumerate(CAMERAS)
+                               if camera["plant"] == plant]
+        self.roi_configured = all(
+            self.ui.get_roi_polygon(1, 1, CAMERAS[index]["side"], plant) is not None
+            for index in self.camera_indices
+        )
+        self.last_logged_sequences = [None] * len(CAMERAS)
         self.last_reason = None
         self.last_reason_at = 0.0
+        if not self.roi_configured:
+            print(f"[{plant.upper()}] event dikunci sampai ROI kamera dikonfigurasi")
 
     def process(self, results, display):
+        if not self.roi_configured:
+            return
+
         ft = self.ft
         now = time.perf_counter()
         sources = []
-        for index, result in enumerate(results):
+        for index in self.camera_indices:
+            result = results[index]
             if result is None or not 0 <= now - result['timestamp'] <= DETECTION_MAX_AGE_SECONDS:
                 sources.append(None)
                 continue
             frame = result['frame']
-            side = CAMERAS[index]['side']
-            roi = self.ui.get_roi_polygon(frame.shape[1], frame.shape[0], side)
+            camera = CAMERAS[index]
+            roi = self.ui.get_roi_polygon(
+                frame.shape[1], frame.shape[0], camera['side'], self.plant
+            )
             raw = result['detections']
             vehicles = [obj for obj in raw
                         if ft.normalize_class_name(obj.get('name', '')) in ft.PRESENCE_CLASSES]
@@ -276,7 +305,7 @@ class SharedGateEvents(RightCameraEvents):
                                 loaded=any(o['name'].endswith('_loaded') for o in derived),
                                 qualified=qualified))
 
-        all_fresh = len(sources) == len(CAMERAS) and all(s is not None for s in sources)
+        all_fresh = all(s is not None for s in sources)
         present = any(s and s['present'] for s in sources)
         loaded = any(s and s['loaded'] for s in sources)
         if self.sender and self.presence_supported:
@@ -299,9 +328,16 @@ class SharedGateEvents(RightCameraEvents):
             payload = ft.build_node_red_payload(obj)
             if payload is not None:
                 index = source['index']
-                payload.update(camera=f'{self.camera_name}_IN' if index == 0 else self.camera_name,
-                               zone='IN' if index == 0 else 'OUT',
-                               camera_side=CAMERAS[index]['side'], camera_ip=CAMERAS[index]['ip'])
+                role = CAMERAS[index]['role']
+                if self.plant == "plant1":
+                    camera_name = f"{self.camera_name}_IN" if role == "MASUK" else self.camera_name
+                else:
+                    camera_name = f"{self.camera_name}_{role}"
+                payload.update(camera=camera_name,
+                               plant=self.plant,
+                               zone='IN' if role == 'MASUK' else 'OUT',
+                               camera_side=CAMERAS[index]['side'],
+                               camera_role=role, camera_ip=CAMERAS[index]['ip'])
                 if self.sender.send(payload):
                     self.last_sent = time.monotonic()
 
@@ -311,8 +347,10 @@ class SharedGateEvents(RightCameraEvents):
                 continue
             index, result = source['index'], source['result']
             if result['sequence'] != self.last_logged_sequences[index]:
+                role = CAMERAS[index]['role']
                 self.logger.process(snapshot_frame=display, qualified_detections=source['qualified'],
-                                    source='FUNCTIONAL_TEST_UI2', zone='IN' if index == 0 else 'OUT')
+                                    source=f'FUNCTIONAL_TEST_UI2_{self.plant.upper()}',
+                                    zone='IN' if role == 'MASUK' else 'OUT')
                 self.last_logged_sequences[index] = result['sequence']
 
         if self.sender is None:
@@ -322,13 +360,14 @@ class SharedGateEvents(RightCameraEvents):
         elif loaded:
             reason = 'LOADED DI ROI | validasi Odoo diperlukan'
         elif not all_fresh:
-            reason = 'MENUNGGU DUA KAMERA | EMPTY/CLEAR ditahan'
+            reason = f'MENUNGGU KAMERA {self.plant.upper()} | EMPTY/CLEAR ditahan'
         elif selected:
-            reason = f"EMPTY {CAMERAS[selected[0]['index']]['side']} | memenuhi syarat Node-RED"
+            reason = (f"EMPTY {self.plant.upper()} "
+                      f"{CAMERAS[selected[0]['index']]['role']} | memenuhi syarat Node-RED")
         elif present:
-            reason = 'KENDARAAN DI ROI | keputusan belum lolos confidence'
+            reason = f'KENDARAAN DI ROI {self.plant.upper()} | keputusan belum lolos confidence'
         else:
-            reason = 'ROI KEDUA SISI KOSONG'
+            reason = f'ROI {self.plant.upper()} KOSONG'
         if reason != self.last_reason or now - self.last_reason_at >= 5:
             print('[SHARED GATE]', reason)
             self.last_reason, self.last_reason_at = reason, now
@@ -341,14 +380,18 @@ def run_dual_camera(functional_test=False):
     ui = DualCameraUI(width=width, height=height)
     detector = Detector(model_path=MODEL_PATH, confidence=CONFIDENCE, image_size=IMAGE_SIZE)
     readers = [StreamReader(settings) for settings in CAMERAS]
-    views = [dict(ip=c['ip'], online=False, frame=None, detections=[], decisions=[]) for c in CAMERAS]
+    views = [
+        dict(ip=c['ip'], plant=c['plant'], role=c['role'], side=c['side'],
+             online=False, frame=None, detections=[], decisions=[])
+        for c in CAMERAS
+    ]
     worker = InferenceWorker(detector, readers, functional_test)
-    validated = [False, False]
-    events = None
+    validated = [False] * len(CAMERAS)
+    events = []
     fps, fps_frames, fps_since = 0.0, 0, time.perf_counter()
     try:
         if functional_test:
-            events = SharedGateEvents(detector, ui)
+            events = [SharedGateEvents(detector, ui, plant) for plant in PLANTS]
         cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
         cv2.imshow(WINDOW_NAME, ui.render_dual(views))
         cv2.waitKey(1)
@@ -365,7 +408,8 @@ def run_dual_camera(functional_test=False):
             now = time.perf_counter()
             views = build_views(readers, results, now)
             for index, view in enumerate(views):
-                if not view['online'] or not view['inference_ready']:
+                if (not view['online'] or not view['inference_ready']
+                        or ui.get_roi_polygon(1, 1, view['side'], view['plant']) is None):
                     validated[index] = False
             fps_frames += 1
             if now - fps_since >= 1.0:
@@ -377,18 +421,21 @@ def run_dual_camera(functional_test=False):
                 # Do not pass cached AI results for disconnected/stale streams.
                 event_results = [result if view['online'] and view['inference_ready'] else None
                                  for result, view in zip(results, views)]
-                events.process(event_results, display)
+                for plant_events in events:
+                    plant_events.process(event_results, display)
             cv2.imshow(WINDOW_NAME, display)
             remaining_ms = int((1.0 / DISPLAY_TARGET_FPS - (time.perf_counter() - loop_start)) * 1000)
             key = cv2.waitKey(max(1, remaining_ms)) & 0xFF
             if key in (ord('q'), 27) or cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_VISIBLE) < 1:
                 break
-            if key in (ord('1'), ord('2')):
+            if ord('1') <= key <= ord('4'):
                 index = key - ord('1')
-                if views[index]['online'] and views[index]['inference_ready']:
+                if (views[index]['online'] and views[index]['inference_ready']
+                        and ui.get_roi_polygon(1, 1, views[index]['side'],
+                                               views[index]['plant']) is not None):
                     validated[index] = not validated[index]
             elif key == ord('r'):
-                validated[:] = [False, False]
+                validated[:] = [False] * len(validated)
             elif key == ord('f'):
                 cv2.setWindowProperty(WINDOW_NAME, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
     except KeyboardInterrupt:
@@ -398,6 +445,6 @@ def run_dual_camera(functional_test=False):
         for reader in readers:
             if reader.thread.ident is not None:
                 reader.close()
-        if events:
-            events.close()
+        for plant_events in events:
+            plant_events.close()
         cv2.destroyAllWindows()

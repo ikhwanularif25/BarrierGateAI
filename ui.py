@@ -204,6 +204,9 @@ class BarrierGateUI:
         center_x = int((x1 + x2) / 2)
         center_y = int((y1 + y2) / 2)
 
+        if roi_pts is None:
+            return False, center_x, center_y
+
         result = cv2.pointPolygonTest(
             roi_pts,
             (center_x, center_y),
@@ -547,84 +550,143 @@ class BarrierGateUI:
 
 
 class DualCameraUI(BarrierGateUI):
-    """Dua panel independen; ROI dihitung pada koordinat frame asli."""
+    """Plant-separated camera panels with ROI checks in native frame coordinates."""
 
-    def get_roi_polygon(self, frame_w, frame_h, side="right"):
-        # Legacy functional-test helpers belong to the right/OUT camera.
-        # Rendering explicitly selects each side so their ROIs stay independent.
+    def get_roi_polygon(self, frame_w, frame_h, side="right", plant="plant1"):
+        points = CAMERA_ROIS[plant][side]
+        if points is None:
+            return None
         return np.array([(int(frame_w * x), int(frame_h * y))
-                         for x, y in CAMERA_ROIS[side]], dtype=np.int32)
+                         for x, y in points], dtype=np.int32)
+
+    def draw_dashed_roi_polygon(self, frame, pts, color, outline_color, thickness):
+        if pts is None:
+            return
+
+        dash_length = max(6, int(frame.shape[1] * 0.012))
+        gap_length = max(4, int(frame.shape[1] * 0.008))
+        cycle_length = dash_length + gap_length
+
+        for start, end in zip(pts, np.roll(pts, -1, axis=0)):
+            delta = end.astype(np.float32) - start.astype(np.float32)
+            edge_length = float(np.linalg.norm(delta))
+            if edge_length == 0:
+                continue
+            direction = delta / edge_length
+            for offset in range(0, int(edge_length), cycle_length):
+                dash_start = start + direction * offset
+                dash_end = start + direction * min(offset + dash_length, edge_length)
+                p1 = tuple(np.rint(dash_start).astype(int))
+                p2 = tuple(np.rint(dash_end).astype(int))
+                cv2.line(frame, p1, p2, outline_color, thickness + 2, cv2.LINE_AA)
+                cv2.line(frame, p1, p2, color, thickness, cv2.LINE_AA)
 
     def fit_text(self, image, text, x, y, width, scale=0.65, color=(235, 235, 235)):
         size = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)[0][0]
         scale *= min(1.0, width / max(1, size))
         self.put_text(image, text, (x, y), scale=scale, color=color, thickness=1)
 
-    def render_dual(self, views, validated=(False, False), fps=0.0):
+    def render_dual(self, views, validated=(), fps=0.0):
         canvas = np.full((self.height, self.width, 3), (22, 18, 15), np.uint8)
         margin = max(12, self.width // 100)
-        header = max(68, self.height // 12)
-        footer = max(34, self.height // 24)
+        header = max(54, self.height // 14)
+        footer = max(28, self.height // 24)
         self.fit_text(canvas, "SMART BARRIER GATE  /  DUAL CCTV", margin, header // 2,
                       self.width - 2 * margin, scale=0.9, color=self.yellow)
-        self.fit_text(canvas, f"2 CAMERA   |   DISPLAY {fps:.1f} FPS", margin, header - 12,
+        self.fit_text(canvas, f"{len(views)} CAMERA   |   DISPLAY {fps:.1f} FPS", margin, header - 10,
                       self.width - 2 * margin, scale=0.45)
+        plant_ids = list(dict.fromkeys(view.get("plant", "plant1") for view in views))
+        plant_gap = max(8, self.height // 90)
+        group_height = max(1, (self.height - header - footer - 2 * margin
+                               - plant_gap * (len(plant_ids) - 1)) // max(1, len(plant_ids)))
         panel_w = (self.width - 3 * margin) // 2
-        panel_h = self.height - header - footer - margin
-        for index, view in enumerate(views):
-            x = margin + index * (panel_w + margin)
-            y = header
-            panel = canvas[y:y + panel_h, x:x + panel_w]
-            panel[:] = (36, 30, 25)
-            pad = max(10, panel_w // 40)
-            label_h, status_h = 65, 104
-            side = "MASUK" if index == 0 else "KELUAR"
-            online = view.get("online", False) and view.get("frame") is not None
-            color = self.green if online else self.red
-            self.fit_text(panel, f"CCTV {side}  |  {view['ip']}", pad, 27,
-                          panel_w - pad * 2, scale=0.7)
-            state = "LIVE" if online else "OFFLINE / MENGHUBUNGKAN ULANG"
-            ready = online and view.get('inference_ready', True)
-            count = len(view.get('detections', [])) if ready else '-'
-            detail = f"{state}   |   AI {view.get('ai_fps', 0):.1f} FPS   |   DET {count}"
-            self.fit_text(panel, detail, pad, 50, panel_w - pad * 2, scale=0.45, color=color)
-            image_h = max(1, panel_h - label_h - status_h)
-            image_w = panel_w - pad * 2
-            image_area = panel[label_h:label_h + image_h, pad:pad + image_w]
-            image_area[:] = (12, 12, 12)
-            if online:
-                frame = view['frame'].copy()
-                fh, fw = frame.shape[:2]
-                camera_side = "left" if index == 0 else "right"
-                roi = self.get_roi_polygon(fw, fh, camera_side)
-                raw = view.get('detections', [])
-                self.draw_raw_detections(frame, raw, roi)
-                self.draw_roi_polygon(frame, roi, **CAMERA_ROI_STYLES[camera_side])
-                factor = min(image_w / fw, image_h / fh)
-                dw, dh = max(1, int(fw * factor)), max(1, int(fh * factor))
-                dx, dy = (image_w - dw) // 2, (image_h - dh) // 2
-                image_area[dy:dy + dh, dx:dx + dw] = cv2.resize(frame, (dw, dh))
-                if ready:
-                    decisions = view.get('decisions', [])
-                    gate = self.get_gate_logic(self.get_roi_objects(decisions, roi), validated[index])
-                    bar_color, bar_text = self.get_gate_bar_style(gate['gate_state'])
-                    line1, line2 = gate['line1'], gate['line2']
-                else:
+        panel_gap = margin
+        group_header = max(22, self.height // 32)
+        panel_h = max(1, group_height - group_header)
+
+        for plant_index, plant in enumerate(plant_ids):
+            group_y = header + plant_index * (group_height + plant_gap)
+            self.fit_text(canvas, plant.replace("plant", "PLANT ").upper(),
+                          margin, group_y + group_header - 5, self.width - 2 * margin,
+                          scale=0.55, color=self.yellow)
+            plant_views = [(index, view) for index, view in enumerate(views)
+                           if view.get("plant", "plant1") == plant]
+            for tile_index, (index, view) in enumerate(plant_views):
+                row, column = divmod(tile_index, 2)
+                x = margin + column * (panel_w + panel_gap)
+                y = group_y + group_header + row * (panel_h + panel_gap)
+                panel = canvas[y:y + panel_h, x:x + panel_w]
+                panel[:] = (36, 30, 25)
+                pad = max(8, panel_w // 55)
+                label_h, status_h = 50, 48
+                online = view.get("online", False) and view.get("frame") is not None
+                ready = online and view.get("inference_ready", True)
+                camera_role = view.get("role", "MASUK")
+                camera_ip = view.get("ip", "-")
+                self.fit_text(panel, f"{camera_role}  |  {camera_ip}", pad, 21,
+                              panel_w - 2 * pad, scale=0.58)
+                state = "LIVE" if online else "OFFLINE / MENGHUBUNGKAN ULANG"
+                count = len(view.get("detections", [])) if ready else "-"
+                detail = f"{state}   |   AI {view.get('ai_fps', 0):.1f} FPS   |   DET {count}"
+                self.fit_text(panel, detail, pad, 42, panel_w - 2 * pad,
+                              scale=0.4, color=self.green if online else self.red)
+
+                image_h = max(1, panel_h - label_h - status_h)
+                image_w = panel_w - pad * 2
+                image_area = panel[label_h:label_h + image_h, pad:pad + image_w]
+                image_area[:] = (12, 12, 12)
+                roi = None
+                if online:
+                    frame = view["frame"].copy()
+                    fh, fw = frame.shape[:2]
+                    side = view.get("side", "left" if camera_role == "MASUK" else "right")
+                    roi = self.get_roi_polygon(fw, fh, side, plant)
+                    self.draw_raw_detections(frame, view.get("detections", []), roi)
+                    self.draw_dashed_roi_polygon(
+                        frame, roi, **CAMERA_ROI_STYLES[side]
+                    )
+                    factor = min(image_w / fw, image_h / fh)
+                    dw, dh = max(1, int(fw * factor)), max(1, int(fh * factor))
+                    dx, dy = (image_w - dw) // 2, (image_h - dh) // 2
+                    image_area[dy:dy + dh, dx:dx + dw] = cv2.resize(frame, (dw, dh))
+                    if roi is None:
+                        self.put_center_text(image_area, "ROI BELUM DISET", 0, 0,
+                                             image_w, image_h, scale=0.65,
+                                             color=self.yellow, thickness=2)
+
+                if not online:
+                    self.put_center_text(image_area, "KAMERA TIDAK TERHUBUNG", 0, 0,
+                                         image_w, image_h, scale=min(0.65, image_w / 560),
+                                         color=self.gray, thickness=1)
+
+                if not online:
+                    bar_color, bar_text = self.red, "OFFLINE"
+                    line1, line2 = "Menunggu stream CCTV", "Periksa koneksi kamera"
+                elif roi is None:
+                    bar_color, bar_text = self.gray, "ROI BELUM DISET"
+                    line1, line2 = "Deteksi belum dipakai untuk gate", "Atur ROI setelah kamera terpasang"
+                elif not ready:
                     bar_color, bar_text = self.gray, "MENUNGGU AI"
                     line1, line2 = "Video aktif", "Menunggu hasil deteksi terbaru"
-            else:
-                self.put_center_text(image_area, "KAMERA TIDAK TERHUBUNG", 0, 0,
-                                     image_w, image_h, scale=min(0.65, image_w / 560),
-                                     color=self.gray, thickness=1)
-                bar_color, bar_text = self.red, "OFFLINE"
-                line1 = "Menunggu stream CCTV"
-                line2 = "Periksa koneksi kamera dan pengaturan RTSP"
-            sy = panel_h - status_h
-            cv2.rectangle(panel, (pad, sy + 10), (panel_w - pad, sy + 37), bar_color, -1)
-            self.fit_text(panel, bar_text, pad + 8, sy + 30, panel_w - 2 * pad - 16,
-                          scale=0.55, color=self.black)
-            self.fit_text(panel, line1, pad, sy + 60, panel_w - 2 * pad, scale=0.55)
-            self.fit_text(panel, line2, pad, sy + 82, panel_w - 2 * pad, scale=0.5)
-        self.fit_text(canvas, "1: VALIDATE MASUK    2: VALIDATE KELUAR    R: RESET    F: FULLSCREEN    Q / ESC: KELUAR",
-                      margin, self.height - 12, self.width - 2 * margin, scale=0.45)
+                else:
+                    decisions = view.get("decisions", [])
+                    gate = self.get_gate_logic(
+                        self.get_roi_objects(decisions, roi),
+                        validated[index] if index < len(validated) else False,
+                    )
+                    bar_color, bar_text = self.get_gate_bar_style(gate["gate_state"])
+                    line1, line2 = gate["line1"], gate["line2"]
+
+                sy = panel_h - status_h
+                cv2.rectangle(panel, (pad, sy + 2), (panel_w - pad, sy + 21), bar_color, -1)
+                self.fit_text(panel, bar_text, pad + 6, sy + 16, panel_w - 2 * pad - 12,
+                              scale=0.42, color=self.black)
+                self.fit_text(panel, line1, pad, sy + 34, panel_w - 2 * pad, scale=0.43)
+                self.fit_text(panel, line2, pad, sy + 46, panel_w - 2 * pad, scale=0.38)
+
+        self.fit_text(
+            canvas,
+            "1/2: VALIDATE PLANT 1   3/4: VALIDATE PLANT 2   R: RESET   F: FULLSCREEN   Q / ESC: KELUAR",
+            margin, self.height - 10, self.width - 2 * margin, scale=0.42,
+        )
         return canvas
