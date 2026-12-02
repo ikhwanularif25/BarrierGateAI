@@ -242,6 +242,29 @@ DISPLAY_TARGET_FPS = max(1, min(60, int(os.getenv("DISPLAY_TARGET_FPS", "30"))))
 DETECTION_MAX_AGE_SECONDS = 1.0
 ONNX_CPU_THREADS = max(1, int(os.getenv("ONNX_CPU_THREADS", str(min(8, max(1, (os.cpu_count() or 2) // 2))))))
 
+WEB_UI_ENABLED = os.getenv("WEB_UI_ENABLED", "0").strip().lower() in {"1", "true", "yes"}
+WEB_UI_HOST = os.getenv("WEB_UI_HOST", "0.0.0.0").strip()
+WEB_UI_PORT = int(os.getenv("WEB_UI_PORT", "8080"))
+WEB_UI_USERNAME = os.getenv("WEB_UI_USERNAME", "")
+WEB_UI_PASSWORD = os.getenv("WEB_UI_PASSWORD", "")
+WEB_UI_FPS = max(1, min(30, int(os.getenv("WEB_UI_FPS", "10"))))
+WEB_UI_JPEG_QUALITY = max(40, min(95, int(os.getenv("WEB_UI_JPEG_QUALITY", "70"))))
+WEB_UI_WIDTH = max(320, int(os.getenv("WEB_UI_WIDTH", "960")))
+DISPLAY_LOCAL_UI = os.getenv("DISPLAY_LOCAL_UI", "1").strip().lower() not in {"0", "false", "no"}
+
+if not 1 <= WEB_UI_PORT <= 65535:
+    raise RuntimeError("WEB_UI_PORT harus berada di antara 1 dan 65535.")
+
+if bool(WEB_UI_USERNAME) != bool(WEB_UI_PASSWORD):
+    raise RuntimeError(
+        "WEB_UI_USERNAME dan WEB_UI_PASSWORD harus diisi bersama-sama."
+    )
+
+if WEB_UI_ENABLED and WEB_UI_USERNAME and len(WEB_UI_PASSWORD) < 12:
+    raise RuntimeError(
+        "WEB_UI_PASSWORD harus minimal 12 karakter saat Basic Auth digunakan."
+    )
+
 
 def camera_settings(plant, role, side, default_ip, legacy_side=None):
     prefix = f"CCTV_{plant.upper()}_{role.upper()}_"
@@ -253,17 +276,20 @@ def camera_settings(plant, role, side, default_ip, legacy_side=None):
             value = os.getenv(legacy_prefix + name)
         return default if value is None else value
 
+    default_enabled = "1" if plant == "plant1" else os.getenv("CCTV_PLANT2_ENABLED", "0")
     ip = setting("IP", default_ip)
     username = setting("USERNAME", CCTV_USERNAME or "")
     password = setting("PASSWORD", CCTV_PASSWORD or "")
     port = int(setting("PORT", str(CCTV_PORT)))
     number = int(setting("CAMERA_NUMBER", str(CAMERA_NUMBER)))
     stream = setting("STREAM_NUMBER", STREAM_NUMBER)
+    enabled_value = str(setting("ENABLED", default_enabled)).strip().lower()
     return {
         "plant": plant,
         "role": role,
         "side": side,
         "ip": ip,
+        "enabled": enabled_value not in {"0", "false", "no", "off"},
         "url": (f"rtsp://{quote(username, safe='')}:{quote(password, safe='')}"
                 f"@{ip}:{port}/Streaming/Channels/{number}{stream}"),
     }

@@ -6,7 +6,9 @@ import cv2
 
 from config import (
     CAMERAS, PLANTS, CAMERA_STALE_SECONDS, MODEL_PATH, CONFIDENCE, IMAGE_SIZE,
-    WINDOW_NAME, FULLSCREEN, MIN_CONF_VEHICLE, MIN_CONF_OBJECT,
+    WINDOW_NAME, FULLSCREEN, DISPLAY_LOCAL_UI, MIN_CONF_VEHICLE, MIN_CONF_OBJECT,
+    WEB_UI_ENABLED, WEB_UI_HOST, WEB_UI_PORT, WEB_UI_USERNAME, WEB_UI_PASSWORD,
+    WEB_UI_FPS, WEB_UI_JPEG_QUALITY, WEB_UI_WIDTH,
     NODE_RED_PLANT2_ENABLED, NODE_RED_PLANT2_URL, NODE_RED_TIMEOUT,
     LOAD_ASSOCIATION_EXPAND_X, LOAD_ASSOCIATION_EXPAND_TOP,
     LOAD_ASSOCIATION_EXPAND_BOTTOM, LOAD_ASSOCIATION_MIN_OBJECT_OVERLAP,
@@ -30,6 +32,8 @@ class StreamReader:
         self.thread = threading.Thread(target=self._run, daemon=True)
 
     def start(self):
+        if not self.settings.get("enabled", True):
+            return
         self.thread.start()
 
     def _run(self):
@@ -82,7 +86,8 @@ class StreamReader:
 
     def close(self):
         self.stop.set()
-        self.thread.join(timeout=3)
+        if self.thread.ident is not None:
+            self.thread.join(timeout=3)
 
 
 def convert_result(result, detector):
@@ -193,7 +198,8 @@ def build_views(readers, results, now):
     for index, reader in enumerate(readers):
         camera = CAMERAS[index]
         view = dict(ip=camera['ip'], plant=camera['plant'], role=camera['role'],
-                    side=camera['side'], online=False, frame=None, detections=[],
+                    side=camera['side'], enabled=camera.get('enabled', True),
+                    online=False, frame=None, detections=[],
                     decisions=[], inference_ready=False, ai_fps=0.0)
         sample = reader.read()
         if sample is not None:
@@ -382,23 +388,42 @@ def run_dual_camera(functional_test=False):
     readers = [StreamReader(settings) for settings in CAMERAS]
     views = [
         dict(ip=c['ip'], plant=c['plant'], role=c['role'], side=c['side'],
-             online=False, frame=None, detections=[], decisions=[])
+             enabled=c.get('enabled', True), online=False, frame=None,
+             detections=[], decisions=[])
         for c in CAMERAS
     ]
     worker = InferenceWorker(detector, readers, functional_test)
     validated = [False] * len(CAMERAS)
     events = []
+    browser_server = None
     fps, fps_frames, fps_since = 0.0, 0, time.perf_counter()
     try:
+        if WEB_UI_ENABLED:
+            from browser_stream import BrowserStreamServer
+            browser_server = BrowserStreamServer(
+                WEB_UI_HOST,
+                WEB_UI_PORT,
+                WEB_UI_USERNAME,
+                WEB_UI_PASSWORD,
+                fps=WEB_UI_FPS,
+                quality=WEB_UI_JPEG_QUALITY,
+                max_width=WEB_UI_WIDTH,
+            )
+            browser_server.start()
+            print(
+                f"Browser UI aktif di port {WEB_UI_PORT}; "
+                f"akses http://IP_JETSON:{WEB_UI_PORT}/ dari jaringan LAN."
+            )
         if functional_test:
             events = [SharedGateEvents(detector, ui, plant) for plant in PLANTS]
-        cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
-        cv2.imshow(WINDOW_NAME, ui.render_dual(views))
-        cv2.waitKey(1)
-        if FULLSCREEN:
-            cv2.setWindowProperty(WINDOW_NAME, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
-        else:
-            cv2.resizeWindow(WINDOW_NAME, width, height)
+        if DISPLAY_LOCAL_UI:
+            cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
+            cv2.imshow(WINDOW_NAME, ui.render_dual(views))
+            cv2.waitKey(1)
+            if FULLSCREEN:
+                cv2.setWindowProperty(WINDOW_NAME, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+            else:
+                cv2.resizeWindow(WINDOW_NAME, width, height)
         for reader in readers:
             reader.start()
         worker.start()
@@ -423,21 +448,29 @@ def run_dual_camera(functional_test=False):
                                  for result, view in zip(results, views)]
                 for plant_events in events:
                     plant_events.process(event_results, display)
-            cv2.imshow(WINDOW_NAME, display)
-            remaining_ms = int((1.0 / DISPLAY_TARGET_FPS - (time.perf_counter() - loop_start)) * 1000)
-            key = cv2.waitKey(max(1, remaining_ms)) & 0xFF
-            if key in (ord('q'), 27) or cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_VISIBLE) < 1:
-                break
-            if ord('1') <= key <= ord('4'):
-                index = key - ord('1')
-                if (views[index]['online'] and views[index]['inference_ready']
-                        and ui.get_roi_polygon(1, 1, views[index]['side'],
-                                               views[index]['plant']) is not None):
-                    validated[index] = not validated[index]
-            elif key == ord('r'):
-                validated[:] = [False] * len(validated)
-            elif key == ord('f'):
-                cv2.setWindowProperty(WINDOW_NAME, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+            if browser_server is not None:
+                browser_server.publish(display)
+            if DISPLAY_LOCAL_UI:
+                cv2.imshow(WINDOW_NAME, display)
+                remaining_ms = int(
+                    (1.0 / DISPLAY_TARGET_FPS - (time.perf_counter() - loop_start)) * 1000
+                )
+                key = cv2.waitKey(max(1, remaining_ms)) & 0xFF
+                if (key in (ord('q'), 27)
+                        or cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_VISIBLE) < 1):
+                    break
+                if ord('1') <= key <= ord('4'):
+                    index = key - ord('1')
+                    if (views[index]['online'] and views[index]['inference_ready']
+                            and ui.get_roi_polygon(1, 1, views[index]['side'],
+                                                   views[index]['plant']) is not None):
+                        validated[index] = not validated[index]
+                elif key == ord('r'):
+                    validated[:] = [False] * len(validated)
+                elif key == ord('f'):
+                    cv2.setWindowProperty(
+                        WINDOW_NAME, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN
+                    )
     except KeyboardInterrupt:
         pass
     finally:
@@ -447,4 +480,7 @@ def run_dual_camera(functional_test=False):
                 reader.close()
         for plant_events in events:
             plant_events.close()
-        cv2.destroyAllWindows()
+        if browser_server is not None:
+            browser_server.close()
+        if DISPLAY_LOCAL_UI:
+            cv2.destroyAllWindows()

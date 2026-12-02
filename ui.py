@@ -591,8 +591,8 @@ class DualCameraUI(BarrierGateUI):
         margin = max(12, self.width // 100)
         header = max(54, self.height // 14)
         footer = max(28, self.height // 24)
-        self.fit_text(canvas, "SMART BARRIER GATE  /  DUAL CCTV", margin, header // 2,
-                      self.width - 2 * margin, scale=0.9, color=self.yellow)
+        # self.fit_text(canvas, "SMART BARRIER GATE  /  DUAL CCTV", margin, header // 2,
+        #               self.width - 2 * margin, scale=0.9, color=self.yellow)
         self.fit_text(canvas, f"{len(views)} CAMERA   |   DISPLAY {fps:.1f} FPS", margin, header - 10,
                       self.width - 2 * margin, scale=0.45)
         plant_ids = list(dict.fromkeys(view.get("plant", "plant1") for view in views))
@@ -619,17 +619,23 @@ class DualCameraUI(BarrierGateUI):
                 panel[:] = (36, 30, 25)
                 pad = max(8, panel_w // 55)
                 label_h, status_h = 50, 48
-                online = view.get("online", False) and view.get("frame") is not None
+                enabled = view.get("enabled", True)
+                online = enabled and view.get("online", False) and view.get("frame") is not None
                 ready = online and view.get("inference_ready", True)
                 camera_role = view.get("role", "MASUK")
                 camera_ip = view.get("ip", "-")
                 self.fit_text(panel, f"{camera_role}  |  {camera_ip}", pad, 21,
                               panel_w - 2 * pad, scale=0.58)
-                state = "LIVE" if online else "OFFLINE / MENGHUBUNGKAN ULANG"
+                state = (
+                    "LIVE" if online else
+                    "NONAKTIF" if not enabled else
+                    "OFFLINE / MENGHUBUNGKAN ULANG"
+                )
                 count = len(view.get("detections", [])) if ready else "-"
                 detail = f"{state}   |   AI {view.get('ai_fps', 0):.1f} FPS   |   DET {count}"
                 self.fit_text(panel, detail, pad, 42, panel_w - 2 * pad,
-                              scale=0.4, color=self.green if online else self.red)
+                              scale=0.4,
+                              color=self.green if online else self.gray if not enabled else self.red)
 
                 image_h = max(1, panel_h - label_h - status_h)
                 image_w = panel_w - pad * 2
@@ -654,12 +660,19 @@ class DualCameraUI(BarrierGateUI):
                                              image_w, image_h, scale=0.65,
                                              color=self.yellow, thickness=2)
 
-                if not online:
+                if not online and not enabled:
+                    self.put_center_text(image_area, "KAMERA BELUM DIAKTIFKAN", 0, 0,
+                                         image_w, image_h, scale=min(0.65, image_w / 560),
+                                         color=self.gray, thickness=1)
+                elif not online:
                     self.put_center_text(image_area, "KAMERA TIDAK TERHUBUNG", 0, 0,
                                          image_w, image_h, scale=min(0.65, image_w / 560),
                                          color=self.gray, thickness=1)
 
-                if not online:
+                if not enabled:
+                    bar_color, bar_text = self.gray, "NONAKTIF"
+                    line1, line2 = "Kamera belum dipasang/diaktifkan", "Set CCTV_PLANT2_ENABLED=1 saat siap"
+                elif not online:
                     bar_color, bar_text = self.red, "OFFLINE"
                     line1, line2 = "Menunggu stream CCTV", "Periksa koneksi kamera"
                 elif roi is None:
