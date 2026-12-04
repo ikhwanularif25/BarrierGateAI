@@ -19,7 +19,9 @@
 2. Cadangkan isi Function yang sekarang.
 3. Ganti isinya dengan seluruh isi `node_red_gate_controller.js`. Tetap gunakan **2 outputs** dan sambungan yang sudah ada.
 4. Deploy pada saat operasional portal memungkinkan. Hanya satu HTTP In aktif untuk `POST /barrier-gate/detection` pada server tersebut.
-5. Tutup aplikasi AI lama lalu jalankan ulang `functional_test.py` satu kali.
+5. Tutup aplikasi AI lama lalu jalankan ulang `python main.py`. Mode dual-camera
+normal sekarang menginisialisasi Node-RED events; `functional_test.py` tidak
+diperlukan untuk pengiriman production.
 
 Perubahan logika controller hanya pada syarat memulai ulang timer EMPTY: pergantian `forklift_empty` ke `troli_empty` tidak mengulang timer. Waktu tunggu 3 detik untuk EMPTY dan 3 detik area tanpa kendaraan untuk CLOSE. LOADED, batas kesegaran laporan, validasi Odoo, topic MQTT, dan larangan OPEN berulang tetap mengikuti Function yang diberikan pengguna.
 

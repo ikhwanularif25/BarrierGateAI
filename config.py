@@ -320,17 +320,21 @@ MAX_DISTANCE = 5.0
 
 # =========================================================
 
-NODE_RED_ENABLED = True
+NODE_RED_ENABLED = os.getenv("NODE_RED_ENABLED", "1").strip().lower() in {
+    "1", "true", "yes", "on",
+}
+NODE_RED_URL = os.getenv(
+    "NODE_RED_URL",
+    "http://192.168.5.2:1880/barrier-gate/detection",
+).strip()
+NODE_RED_TIMEOUT = float(os.getenv("NODE_RED_TIMEOUT", "3.0"))
 
-NODE_RED_URL = (
-    "http://192.168.5.2:1880/"
-    "barrier-gate/detection"
-)
+if NODE_RED_ENABLED and not NODE_RED_URL:
+    raise RuntimeError("NODE_RED_URL wajib diisi saat integrasi Node-RED aktif.")
 
-NODE_RED_TIMEOUT = 3.0
 NODE_RED_PLANT2_ENABLED = os.getenv(
     "NODE_RED_PLANT2_ENABLED", "0"
-).strip().lower() in {"1", "true", "yes"}
+).strip().lower() in {"1", "true", "yes", "on"}
 NODE_RED_PLANT2_URL = os.getenv("NODE_RED_PLANT2_URL", "").strip()
 
 if NODE_RED_PLANT2_ENABLED and not NODE_RED_PLANT2_URL:

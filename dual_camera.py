@@ -217,7 +217,7 @@ def build_views(readers, results, now):
 
 class PlantGateEvents:
     """Share the Node-RED sender and event logger for one plant."""
-    def __init__(self, detector, ui, plant="plant1"):
+    def __init__(self, detector, ui, plant="plant1", log_snapshots=False):
         import functional_test as ft
         self.ft, self.ui = ft, ui
         self.plant = plant
@@ -228,15 +228,21 @@ class PlantGateEvents:
             names = names.values()
         self.presence_supported = bool({ft.normalize_class_name(n) for n in names} & ft.PRESENCE_CLASSES)
         self.sender = None
-        self.logger = ft.FunctionalTestLogger(
-            snapshot_dir=ft.FUNCTION_TEST_SNAPSHOT_DIR,
-            webhook_url=ft.FUNCTION_TEST_WEBHOOK_URL,
-            cooldown_seconds=ft.FUNCTION_TEST_COOLDOWN, camera_name=self.camera_name,
+        self.logger = (
+            ft.FunctionalTestLogger(
+                snapshot_dir=ft.FUNCTION_TEST_SNAPSHOT_DIR,
+                cooldown_seconds=ft.FUNCTION_TEST_COOLDOWN,
+                camera_name=self.camera_name,
+            )
+            if log_snapshots else None
         )
         sender_enabled = ft.NODE_RED_ENABLED if plant == "plant1" else NODE_RED_PLANT2_ENABLED
         sender_url = ft.NODE_RED_URL if plant == "plant1" else NODE_RED_PLANT2_URL
         if sender_enabled:
             self.sender = ft.NodeRedSender(url=sender_url, timeout=NODE_RED_TIMEOUT)
+            print(f"[NODE-RED] {plant.upper()} aktif -> {sender_url}")
+        else:
+            print(f"[NODE-RED] {plant.upper()} nonaktif")
         self.last_sent = None
 
     def process(self, view, display):
@@ -257,19 +263,19 @@ class PlantGateEvents:
                     sent = True
             if sent:
                 self.last_sent = now
-        self.logger.process(snapshot_frame=display, qualified_detections=qualified,
-                            source="FUNCTIONAL_TEST_UI2", zone="OUT")
+        if self.logger:
+            self.logger.process(snapshot_frame=display, qualified_detections=qualified,
+                                source="FUNCTIONAL_TEST_UI2", zone="OUT")
 
     def close(self):
         if self.sender:
             self.sender.close()
-        self.logger.close()
 
 
 class SharedGateEvents(PlantGateEvents):
     """Combine the two cameras of one plant without mixing other plants."""
-    def __init__(self, detector, ui, plant):
-        super().__init__(detector, ui, plant)
+    def __init__(self, detector, ui, plant, log_snapshots=False):
+        super().__init__(detector, ui, plant, log_snapshots=log_snapshots)
         self.camera_indices = [i for i, camera in enumerate(CAMERAS)
                                if camera["plant"] == plant]
         self.roi_configured = all(
@@ -354,9 +360,10 @@ class SharedGateEvents(PlantGateEvents):
             index, result = source['index'], source['result']
             if result['sequence'] != self.last_logged_sequences[index]:
                 role = CAMERAS[index]['role']
-                self.logger.process(snapshot_frame=display, qualified_detections=source['qualified'],
-                                    source=f'FUNCTIONAL_TEST_UI2_{self.plant.upper()}',
-                                    zone='IN' if role == 'MASUK' else 'OUT')
+                if self.logger:
+                    self.logger.process(snapshot_frame=display, qualified_detections=source['qualified'],
+                                        source=f'FUNCTIONAL_TEST_UI2_{self.plant.upper()}',
+                                        zone='IN' if role == 'MASUK' else 'OUT')
                 self.last_logged_sequences[index] = result['sequence']
 
         if self.sender is None:
@@ -414,8 +421,12 @@ def run_dual_camera(functional_test=False):
                 f"Browser UI aktif di port {WEB_UI_PORT}; "
                 f"akses http://IP_JETSON:{WEB_UI_PORT}/ dari jaringan LAN."
             )
-        if functional_test:
-            events = [SharedGateEvents(detector, ui, plant) for plant in PLANTS]
+        events = [
+            SharedGateEvents(
+                detector, ui, plant, log_snapshots=functional_test
+            )
+            for plant in PLANTS
+        ]
         if DISPLAY_LOCAL_UI:
             cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
             cv2.imshow(WINDOW_NAME, ui.render_dual(views))
@@ -441,13 +452,12 @@ def run_dual_camera(functional_test=False):
                 fps = fps_frames / (now - fps_since)
                 fps_frames, fps_since = 0, now
             display = ui.render_dual(views, validated, fps)
-            if events:
-                # Use each exact inferred frame and each side's own ROI.
-                # Do not pass cached AI results for disconnected/stale streams.
-                event_results = [result if view['online'] and view['inference_ready'] else None
-                                 for result, view in zip(results, views)]
-                for plant_events in events:
-                    plant_events.process(event_results, display)
+            # Use each exact inferred frame and each side's own ROI.
+            # Do not pass cached AI results for disconnected/stale streams.
+            event_results = [result if view['online'] and view['inference_ready'] else None
+                             for result, view in zip(results, views)]
+            for plant_events in events:
+                plant_events.process(event_results, display)
             if browser_server is not None:
                 browser_server.publish(display)
             if DISPLAY_LOCAL_UI:

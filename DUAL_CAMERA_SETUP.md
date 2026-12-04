@@ -88,7 +88,7 @@ tersedia, UI tetap menampilkan video dan kotak deteksi mentah dengan status
 tidak mengirim status kosong. Kalibrasikan poligon Plant 2 di `CAMERA_ROIS`
 setelah batas area pada frame kamera dikonfirmasi.
 
-Integrasi Node-RED Plant 1 tetap menggunakan endpoint yang sudah ada.
+Mode normal `main.py` mengirim event Plant 1 ke endpoint Node-RED yang sudah ada.
 Pengiriman Plant 2 dinonaktifkan secara default agar event Plant 2 tidak masuk
 ke controller/portal Plant 1. Aktifkan hanya setelah flow/controller Plant 2
 terpisah siap:

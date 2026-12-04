@@ -1,93 +1,59 @@
-# Barrier Gate AI - Functional Test Logger
+# Functional Test dan Node-RED
 
-Fitur ini dibuat dari branch `UI2` dan dijalankan terpisah dari `main.py` production.
+## Functional test
 
-## Fungsi
+`functional_test.py` mengirim event deteksi ke endpoint Node-RED yang dikonfigurasi
+di `.env`. Snapshot test hanya disimpan lokal di `functional_test_snapshots/`;
+gambar tidak diunggah ke layanan eksternal.
 
-Saat AI membaca salah satu class berikut:
-
-- `forklift_loaded`
-- `forklift_empty`
-- `troli_loaded`
-- `troli_empty`
-
-sistem akan:
-
-1. Menentukan zone berdasarkan posisi object (`IN` = sisi kiri, `OUT` = sisi kanan).
-2. Membuat snapshot JPEG dengan bounding box, class, confidence, zone, dan timestamp.
-3. Menyimpan snapshot lokal ke folder `functional_test_snapshots/`.
-4. Mengirim event + gambar ke Google Apps Script secara asynchronous.
-5. Apps Script menyimpan gambar ke Google Drive dan menambahkan satu row ke Google Spreadsheet.
-6. Cooldown mencegah satu object ditulis setiap frame.
-
-## 1. Google Spreadsheet
-
-Buat Google Spreadsheet baru. Ambil Spreadsheet ID dari URL:
-
-`https://docs.google.com/spreadsheets/d/SPREADSHEET_ID/edit`
-
-Tidak perlu membuat sheet manual. Sheet `FUNCTIONAL_TEST` akan dibuat otomatis bila belum ada.
-
-## 2. Google Drive Folder
-
-Buat folder untuk snapshot functional test. Ambil Folder ID dari URL folder Drive.
-
-## 3. Google Apps Script
-
-Buka Apps Script dan copy isi:
-
-`google_apps_script/Code.gs`
-
-Isi:
-
-```javascript
-SPREADSHEET_ID: 'PASTE_SPREADSHEET_ID_HERE',
-DRIVE_FOLDER_ID: 'PASTE_DRIVE_FOLDER_ID_HERE'
-```
-
-Jalankan `testSetup()` satu kali dan approve akses Spreadsheet + Drive.
-
-Lalu Deploy > New deployment > Web app.
-
-Setting yang disarankan untuk jaringan internal test:
-
-- Execute as: Me
-- Who has access: Anyone yang diizinkan oleh kebijakan Google Workspace perusahaan
-
-Copy Web App URL hasil deployment.
-
-## 4. Tambahkan ke `.env`
-
-```env
-FUNCTION_TEST_WEBHOOK_URL=https://script.google.com/macros/s/DEPLOYMENT_ID/exec
-FUNCTION_TEST_COOLDOWN=10
-```
-
-`FUNCTION_TEST_COOLDOWN=10` berarti class yang sama pada zone yang sama baru boleh dicatat lagi setelah 10 detik.
-
-## 5. Jalankan
-
-Aktifkan environment project lalu:
+Untuk menjalankan functional test:
 
 ```bash
 python functional_test.py
 ```
 
-Keluar dengan `Q` atau `ESC`.
+Keluar dengan `Q` atau `ESC`. `FUNCTION_TEST_COOLDOWN=10` membatasi snapshot
+class/zone yang sama menjadi satu setiap 10 detik.
 
-## Data Spreadsheet
+## Node-RED di aplikasi production
 
-Kolom yang dibuat otomatis:
+Mode dual-camera normal (`python main.py`) juga mengirim presence dan deteksi
+qualified ke Node-RED. Pengiriman berjalan pada worker thread tersendiri, jadi
+request HTTP tidak menahan inference. Untuk Plant 1, konfigurasi default endpoint
+tetap `http://192.168.5.2:1880/barrier-gate/detection`.
 
-| Timestamp | Event ID | Camera | Zone | Detection | Load Status | Confidence | Source | Snapshot File | Image URL |
-|---|---|---|---|---|---|---:|---|---|---|
+Atur endpoint atau nonaktifkan integrasi melalui `.env`:
 
-Contoh:
+```env
+NODE_RED_ENABLED=1
+NODE_RED_URL=http://192.168.5.2:1880/barrier-gate/detection
+NODE_RED_TIMEOUT=3
+```
 
-| 2026-09-01 08:25:10 | a1b2c3d4e5f6 | CAM014 | IN | forklift_loaded | LOADED | 0.9123 | FUNCTIONAL_TEST | ...jpg | Drive URL |
+Plant 2 tetap nonaktif sampai endpoint dan ROI kameranya disiapkan:
 
-## Catatan performa
+```env
+NODE_RED_PLANT2_ENABLED=0
+NODE_RED_PLANT2_URL=
+```
 
-Request HTTP tidak dijalankan di thread inference. Event dimasukkan ke queue dan dikirim oleh worker thread agar koneksi internet atau Apps Script yang lambat tidak menghentikan YOLO.
+Restart aplikasi setelah mengubah konfigurasi.
 
-Snapshot lokal tetap dibuat walaupun `FUNCTION_TEST_WEBHOOK_URL` belum diisi atau Spreadsheet sedang tidak dapat diakses.
+## Payload dan flow Node-RED
+
+Python mengirim POST JSON ke endpoint yang sama:
+
+- Presence: `event=vehicle_presence`, `camera`, `has_vehicle`, `observed_at`.
+- Deteksi: `class_name`, `inside_roi`, `confidence`, dan metadata kamera/plant.
+
+Node-RED HTTP In menerima object tersebut di `msg.payload`. Sebelum mengirimnya
+ke Function controller dalam `node_red_gate_controller.js`, adapter flow harus
+memetakan:
+
+- `event=vehicle_presence` menjadi `msg.gateEvent="presence"` dan pertahankan
+  object payload di `msg.payload`.
+- Payload deteksi menjadi `msg.barrier_detection=msg.payload`.
+
+Pastikan Function controller masih menerima event Odoo (`odoo_update`) melalui
+jalur flow yang sudah ada. Instruksi integrasi controller bersama ada di
+[`NODE_RED_SHARED_GATE.md`](./NODE_RED_SHARED_GATE.md).

@@ -30,9 +30,6 @@ from node_red_sender import NodeRedSender
 from ui import BarrierGateUI
 
 
-FUNCTION_TEST_WEBHOOK_URL = os.getenv(
-    "FUNCTION_TEST_WEBHOOK_URL", ""
-)
 FUNCTION_TEST_COOLDOWN = float(
     os.getenv("FUNCTION_TEST_COOLDOWN", "10")
 )
@@ -311,7 +308,6 @@ def main():
 
     logger = FunctionalTestLogger(
         snapshot_dir=FUNCTION_TEST_SNAPSHOT_DIR,
-        webhook_url=FUNCTION_TEST_WEBHOOK_URL,
         cooldown_seconds=FUNCTION_TEST_COOLDOWN,
         camera_name=camera_name,
     )
@@ -542,7 +538,7 @@ def main():
                     last_detection_sent = now
 
             # =============================================
-            # SPREADSHEET / SNAPSHOT LOGGER
+            # LOCAL SNAPSHOT LOGGER
             # =============================================
             new_logs = logger.process(
                 snapshot_frame=display,
@@ -652,7 +648,6 @@ def main():
         if node_red_sender is not None:
             node_red_sender.close()
 
-        logger.close()
         camera.release()
         cv2.destroyAllWindows()
 
